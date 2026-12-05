@@ -78,6 +78,8 @@ export interface DashboardSummaryData {
   totalReelsPublished: number
   totalPostersPlanned: number
   totalPostersPublished: number
+  weeklyReelsPublished: number
+  weeklyPostersPublished: number
   publishedContentCount: number
   completionPercentage: number
   clientPerformance: ClientPerformanceItem[]
@@ -783,6 +785,12 @@ export const assetsApi = {
     return asset ? hydrateAsset(asset) : null
   },
 
+  getCommentActivity: async (): Promise<Record<string, string>> => {
+    return fetchJsonDeduped<Record<string, string>>(
+      "/api/assets/comment-activity",
+    )
+  },
+
   getSummaryById: async (id: string): Promise<Asset | null> => {
     const asset = await fetchJsonNullableDeduped<Asset>(
       `/api/assets/${id}/summary`,
@@ -1035,9 +1043,63 @@ export interface StorageUsageData {
   objects: number
 }
 
+export interface DesignerTypeStats {
+  uploads: number
+  revisions: number
+  published: number
+  revisionRate: number
+}
+
+export interface DesignerAnalyticsRow {
+  userId: string
+  name: string
+  reels: DesignerTypeStats
+  posters: DesignerTypeStats
+  uploads: number
+  revisions: number
+  revisionRate: number
+  published: number
+  approved: number
+  avgApprovalLagHours: number | null
+}
+
+export const analyticsApi = {
+  designers: async (days = 10): Promise<{ days: number; rows: DesignerAnalyticsRow[] }> => {
+    const data = await fetchJson<{ days: number; rows: DesignerAnalyticsRow[] }>(
+      `/api/analytics/designers?days=${days}`,
+    )
+    return data
+  },
+}
+
 export const storageApi = {
   getUsage: async (): Promise<StorageUsageData> => {
     return fetchJsonDeduped<StorageUsageData>("/api/storage/usage")
+  },
+}
+
+export interface PortalTokenInfo {
+  id: string
+  client_id: string
+  client_name?: string
+  token?: string
+  expires_at: string
+  created_at: string
+}
+
+export const portalApi = {
+  listTokens: async (): Promise<PortalTokenInfo[]> => {
+    return fetchJson<PortalTokenInfo[]>("/api/portal/token")
+  },
+
+  createToken: async (
+    clientId: string,
+    expiresInDays = 30,
+  ): Promise<PortalTokenInfo> => {
+    return fetchJson<PortalTokenInfo>("/api/portal/token", {
+      method: "POST",
+      body: JSON.stringify({ clientId, expiresInDays }),
+    })
   },
 }
 
@@ -1368,6 +1430,13 @@ export const dayPlansApi = {
   ): Promise<DayPlan[]> => {
     const params = new URLSearchParams({ designerId, from, to })
     const rows = await fetchJson<DayPlan[]>(`/api/day-plans?${params}`)
+    return rows.map(hydrateDayPlan)
+  },
+
+  overdue: async (before: string): Promise<DayPlan[]> => {
+    const rows = await fetchJson<DayPlan[]>(
+      `/api/day-plans?overdueBefore=${encodeURIComponent(before)}`,
+    )
     return rows.map(hydrateDayPlan)
   },
 

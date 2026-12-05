@@ -1,6 +1,7 @@
 "use client"
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
+import Link from "next/link"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,17 +14,19 @@ import {
   usersApi,
 } from "@/lib/api-client"
 import { cn } from "@/lib/utils"
+import { formatDateKey } from "@/lib/calendar-utils"
 import type { Client, DayPlan, User } from "@/types/index"
 import { DayPlanDialog } from "./day-plan-dialog"
 
 function todayStr(): string {
-  return new Date().toISOString().slice(0, 10)
+  return formatDateKey(new Date())
 }
 
 const statusColor: Record<DayPlan["status"], string> = {
   pending: "text-zinc-400 bg-zinc-400/10",
   in_progress: "text-blue-400 bg-blue-400/10",
   done: "text-emerald-400 bg-emerald-400/10",
+  cancelled: "text-red-400 bg-red-400/10",
 }
 
 export function DayPlanTab({ clients }: { clients: Client[] }) {
@@ -56,6 +59,20 @@ export function DayPlanTab({ clients }: { clients: Client[] }) {
     queryFn: () => dayPlansApi.list(date),
   })
   const tasks = tasksQuery.data ?? []
+
+  const overdueQuery = useQuery({
+    queryKey: ["dayplans-overdue", date],
+    queryFn: () => dayPlansApi.overdue(date),
+  })
+  const overdueByDesigner = useMemo(() => {
+    const map = new Map<string, DayPlan[]>()
+    for (const t of overdueQuery.data ?? []) {
+      const list = map.get(t.designerId) ?? []
+      list.push(t)
+      map.set(t.designerId, list)
+    }
+    return map
+  }, [overdueQuery.data])
 
   const recsQuery = useQuery({
     queryKey: ["dayplans-recs", date],
@@ -94,6 +111,18 @@ export function DayPlanTab({ clients }: { clients: Client[] }) {
     }
   }
 
+  const setStatus = async (task: DayPlan, status: DayPlan["status"]) => {
+    try {
+      await dayPlansApi.update(task.id, { status })
+      refresh()
+    } catch (error) {
+      toast({
+        title: error instanceof Error ? error.message : "Failed to update",
+        variant: "destructive",
+      })
+    }
+  }
+
   const advance = async (task: DayPlan) => {
     const next =
       task.status === "pending"
@@ -102,15 +131,7 @@ export function DayPlanTab({ clients }: { clients: Client[] }) {
           ? "done"
           : null
     if (!next) return
-    try {
-      await dayPlansApi.update(task.id, { status: next })
-      refresh()
-    } catch (error) {
-      toast({
-        title: error instanceof Error ? error.message : "Failed to update",
-        variant: "destructive",
-      })
-    }
+    await setStatus(task, next)
   }
 
   const remove = async (id: string) => {
@@ -143,6 +164,112 @@ export function DayPlanTab({ clients }: { clients: Client[] }) {
 
   const clientName = (id: string) =>
     clients.find((c) => c.id === id)?.name ?? "Client"
+
+  const renderTask = (t: DayPlan) => (
+    <div
+      key={t.id}
+      className="flex items-center justify-between gap-3 rounded-lg border border-[rgba(255,255,255,0.05)] bg-[#1a1a1a] p-3"
+    >
+      <div className="min-w-0">
+        <p className="text-[13px] text-white">
+          <span className="mr-1.5 rounded border border-[rgba(255,255,255,0.12)] px-1.5 py-0.5 font-mono text-[10px] text-[#a1a1aa]">
+            {t.date}
+          </span>
+          {t.qty} {t.kind}
+          {t.qty > 1 ? "s" : ""} · {clientName(t.clientId)}
+          {t.qty > 1 && (
+            <span className="text-[#71717a]">
+              {" "}
+              · {t.doneQty}/{t.qty} uploaded
+            </span>
+          )}
+          {t.referenceIds.length > 0 && (
+            <span className="text-[#71717a]">
+              {" "}
+              · {t.referenceIds.length} ref
+              {t.referenceIds.length > 1 ? "s" : ""}
+            </span>
+          )}
+          {t.resultAssetId && (
+            <>
+              {" · "}
+              <Link
+                href={`/dashboard/assets/${t.resultAssetId}`}
+                className="text-[var(--primary)] hover:underline"
+              >
+                View content →
+              </Link>
+            </>
+          )}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <Badge className={cn("border-0 text-[10px]", statusColor[t.status])}>
+          {t.status.replace("_", " ")}
+        </Badge>
+        {isAdmin && (
+          <>
+            {t.status === "cancelled" ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setStatus(t, "pending")}
+                className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-white hover:bg-[rgba(255,255,255,0.06)]"
+              >
+                Restore
+              </Button>
+            ) : (
+              <>
+                {t.status !== "done" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => advance(t)}
+                    className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-white hover:bg-[rgba(255,255,255,0.06)]"
+                  >
+                    {t.status === "pending" ? "Start" : "Done"}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setStatus(t, "cancelled")}
+                  title="Remove from plan (kept, restorable)"
+                  className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-amber-400 hover:bg-[rgba(255,255,255,0.06)]"
+                >
+                  Cancel
+                </Button>
+              </>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setEditing(t)
+                setDialogOpen(true)
+              }}
+              className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-white hover:bg-[rgba(255,255,255,0.06)]"
+            >
+              Edit
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => remove(t.id)}
+              title="Delete permanently"
+              className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-red-400 hover:bg-[rgba(255,255,255,0.06)]"
+            >
+              ×
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+
+  const renderTaskList = (list: DayPlan[]) => (
+    <div className="space-y-2">{list.map((t) => renderTask(t))}</div>
+  )
 
   return (
     <div className="space-y-6">
@@ -204,7 +331,9 @@ export function DayPlanTab({ clients }: { clients: Client[] }) {
 
       {designers.map((d) => {
         const mine = tasks.filter((t) => t.designerId === d.id)
-        const done = mine.filter((t) => t.status === "done").length
+        const live = mine.filter((t) => t.status !== "cancelled")
+        const doneUnits = live.reduce((s, t) => s + Math.min(t.doneQty, t.qty), 0)
+        const totalUnits = live.reduce((s, t) => s + t.qty, 0)
         const reels = mine.reduce((s, t) => s + (t.kind === "reel" ? t.qty : 0), 0)
         const posters = mine.reduce(
           (s, t) => s + (t.kind === "poster" ? t.qty : 0),
@@ -252,84 +381,23 @@ export function DayPlanTab({ clients }: { clients: Client[] }) {
               <div
                 className="h-full rounded-full bg-[var(--primary)]"
                 style={{
-                  width: `${mine.length > 0 ? Math.round((done / mine.length) * 100) : 0}%`,
+                  width: `${totalUnits > 0 ? Math.round((doneUnits / totalUnits) * 100) : 0}%`,
                 }}
               />
             </div>
+            {(overdueByDesigner.get(d.id) ?? []).length > 0 && (
+              <div className="mb-3 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3">
+                <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-amber-300">
+                  Pending from previous days (
+                  {(overdueByDesigner.get(d.id) ?? []).length})
+                </p>
+                {renderTaskList(overdueByDesigner.get(d.id) ?? [])}
+              </div>
+            )}
             {mine.length === 0 ? (
               <p className="text-[12px] text-[#71717a]">No tasks this day.</p>
             ) : (
-              <div className="space-y-2">
-                {mine.map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-[rgba(255,255,255,0.05)] bg-[#1a1a1a] p-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-[13px] text-white">
-                        {t.qty} {t.kind}
-                        {t.qty > 1 ? "s" : ""} · {clientName(t.clientId)}
-                        {t.qty > 1 && (
-                          <span className="text-[#71717a]">
-                            {" "}
-                            · {t.doneQty}/{t.qty} uploaded
-                          </span>
-                        )}
-                        {t.referenceIds.length > 0 && (
-                          <span className="text-[#71717a]">
-                            {" "}
-                            · {t.referenceIds.length} ref
-                            {t.referenceIds.length > 1 ? "s" : ""}
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Badge
-                        className={cn(
-                          "border-0 text-[10px]",
-                          statusColor[t.status],
-                        )}
-                      >
-                        {t.status.replace("_", " ")}
-                      </Badge>
-                      {isAdmin && (
-                        <>
-                          {t.status !== "done" && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => advance(t)}
-                              className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-white hover:bg-[rgba(255,255,255,0.06)]"
-                            >
-                              {t.status === "pending" ? "Start" : "Done"}
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setEditing(t)
-                              setDialogOpen(true)
-                            }}
-                            className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-white hover:bg-[rgba(255,255,255,0.06)]"
-                          >
-                            Edit
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => remove(t.id)}
-                            className="h-7 border-[rgba(255,255,255,0.08)] bg-transparent text-[11px] text-red-400 hover:bg-[rgba(255,255,255,0.06)]"
-                          >
-                            ×
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              renderTaskList(mine)
             )}
           </Card>
         )

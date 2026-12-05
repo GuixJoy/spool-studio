@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useRouter } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useForm, useWatch } from "react-hook-form"
 import { z } from "zod"
 import { Button } from "@/components/ui/button"
@@ -41,6 +41,7 @@ import {
   dayPlansApi,
   usersApi,
 } from "@/lib/api-client"
+import { formatDateKey } from "@/lib/calendar-utils"
 import {
   assetEditorStatusLabels,
   assetStatusLabels,
@@ -141,6 +142,7 @@ export function AssetFormDialog({
   // ponytail: single id reuse per dialog session; full draft-cleanup queue if orphans recur at scale
   const [createdId, setCreatedId] = useState<string | null>(null)
   const [dayPlanId, setDayPlanId] = useState<string | null>(null)
+  const queryClient = useQueryClient()
   const { toast } = useToast()
 
   const statusOptions = useMemo(() => {
@@ -181,7 +183,7 @@ export function AssetFormDialog({
   })
   const clients = clientsQuery.data ?? []
   const users = usersQuery.data ?? []
-  const todayKey = new Date().toISOString().slice(0, 10)
+  const todayKey = formatDateKey(new Date())
   const dayPlansQuery = useQuery({
     queryKey: ["dayplans", todayKey, watchedClientId],
     queryFn: () => dayPlansApi.list(todayKey),
@@ -193,6 +195,14 @@ export function AssetFormDialog({
       t.clientId === watchedClientId &&
       (t.status === "pending" || t.status === "in_progress"),
   )
+
+  // Auto-link when there is exactly one open task — the designer no longer
+  // has to remember the picker for the common single-task case.
+  useEffect(() => {
+    if (dayPlanId === null && openTasks.length === 1) {
+      setDayPlanId(openTasks[0].id)
+    }
+  }, [dayPlanId, openTasks])
   const isLoadingOptions = clientsQuery.isLoading || usersQuery.isLoading
   const loadError =
     clientsQuery.error?.message ?? usersQuery.error?.message ?? null
@@ -221,6 +231,15 @@ export function AssetFormDialog({
     if (!open) {
       return
     }
+    // Fresh session on every open: programmatic setOpen(false) after a
+    // successful upload never fires onOpenChange, so stale createdId here
+    // used to funnel the NEXT upload into the previous asset as a revision.
+    setCreatedId(null)
+    setDayPlanId(null)
+    setSelectedFile(null)
+    setUploadState("idle")
+    setUploadError(null)
+    setUploadProgress(0)
     form.reset({
       title: asset?.title ?? "",
       clientId: asset?.clientId ?? "",
@@ -255,10 +274,18 @@ export function AssetFormDialog({
       } as const
 
       // Retry in the same dialog reuses the already-created row instead of
-      // minting a new numbered draft per attempt.
+      // minting a new numbered draft per attempt — and must not touch its
+      // status (a re-save after upload would drag it back to draft).
       const targetId = mode === "edit" ? (asset?.id ?? "") : (createdId ?? "")
       const saved = targetId
-        ? await assetsApi.update(targetId, payload)
+        ? await assetsApi.update(targetId, {
+            clientId: values.clientId,
+            title: values.title ?? "",
+            type: values.type,
+            ...(mode === "edit" ? { status: values.status } : {}),
+            assignedTo: values.assignedTo ? values.assignedTo : null,
+            scheduledAt: toIsoString(values.scheduledAt),
+          })
         : await assetsApi.create(payload)
       if (mode === "create" && !createdId) setCreatedId(saved.id)
 
@@ -282,6 +309,7 @@ export function AssetFormDialog({
             description: `${uploaded.title} was uploaded successfully.`,
           })
           clearApiClientCache()
+          queryClient.invalidateQueries({ queryKey: ["dayplans"] })
           router.refresh()
           onSaved?.(uploaded)
           setOpen(false)
@@ -538,6 +566,17 @@ export function AssetFormDialog({
                   }
                   onChange={(event) => {
                     const file = event.target.files?.[0] ?? null
+                    // A different file after an attempt means a different
+                    // asset — drop the reused row so nothing gets overwritten.
+                    if (
+                      file &&
+                      selectedFile &&
+                      (file.name !== selectedFile.name ||
+                        file.size !== selectedFile.size) &&
+                      createdId
+                    ) {
+                      setCreatedId(null)
+                    }
                     setSelectedFile(file)
                     setUploadState("idle")
                     setUploadError(null)

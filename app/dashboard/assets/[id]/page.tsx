@@ -136,6 +136,18 @@ export default function AssetDetailPage() {
     queryClient.invalidateQueries({ queryKey: ["asset", assetId] })
   }
 
+  const copyViewLink = async () => {
+    if (!asset) return
+    const url = `${window.location.origin}/api/assets/${asset.id}/download?view=1`
+    try {
+      await navigator.clipboard.writeText(url)
+      toast({ title: "Link copied" })
+    } catch {
+      // Clipboard API needs a secure context — fall back to a prompt box.
+      window.prompt("Copy this link:", url)
+    }
+  }
+
   function refreshRevisions() {
     setRevisionRefreshKey((prev) => prev + 1)
   }
@@ -416,11 +428,21 @@ export default function AssetDetailPage() {
                       }
                     />
                     <DropdownMenuSeparator className="bg-[rgba(255,255,255,0.08)]" />
-                    <DropdownMenuItem className="cursor-pointer text-white focus:bg-[rgba(255,255,255,0.06)] focus:text-white">
+                    <DropdownMenuItem
+                      className="cursor-pointer text-white focus:bg-[rgba(255,255,255,0.06)] focus:text-white"
+                      onSelect={() => {
+                        window.location.href = `/api/assets/${asset.id}/download`
+                      }}
+                    >
                       Download Asset
                     </DropdownMenuItem>
                     <DropdownMenuSeparator className="bg-[rgba(255,255,255,0.08)]" />
-                    <DropdownMenuItem className="cursor-pointer text-white focus:bg-[rgba(255,255,255,0.06)] focus:text-white">
+                    <DropdownMenuItem
+                      className="cursor-pointer text-white focus:bg-[rgba(255,255,255,0.06)] focus:text-white"
+                      onSelect={() => {
+                        void copyViewLink()
+                      }}
+                    >
                       Share
                     </DropdownMenuItem>
                     {currentUser?.role === "admin" && (
@@ -491,10 +513,7 @@ export default function AssetDetailPage() {
                     variant="outline"
                     className="h-10 w-full border-[rgba(255,255,255,0.1)] bg-transparent px-3 text-[13px] text-white hover:bg-[rgba(255,255,255,0.06)] sm:h-9 sm:w-auto"
                     onClick={() => {
-                      void navigator.clipboard.writeText(
-                        asset.driveFileUrl ?? "",
-                      )
-                      toast({ title: "Link copied" })
+                      void copyViewLink()
                     }}
                   >
                     <Copy className="mr-2 h-4 w-4" />
@@ -799,10 +818,7 @@ export default function AssetDetailPage() {
                     variant="outline"
                     className="h-9 border-[rgba(255,255,255,0.1)] bg-transparent px-3 text-[13px] text-white hover:bg-[rgba(255,255,255,0.06)]"
                     onClick={() => {
-                      void navigator.clipboard.writeText(
-                        asset.driveFileUrl ?? "",
-                      )
-                      toast({ title: "Link copied" })
+                      void copyViewLink()
                     }}
                   >
                     <Copy className="mr-2 h-4 w-4" />
